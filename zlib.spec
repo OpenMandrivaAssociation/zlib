@@ -19,7 +19,7 @@
 
 Summary:	The zlib compression and decompression library
 Name:		zlib
-Version:	1.3.2
+Version:	1.4
 Release:	1
 Group:		System/Libraries
 License:	BSD
@@ -37,18 +37,14 @@ Source1:	zlib.rpmlintrc
 # (tpg) does this is still needed ?
 #Patch9:		zlib-1.2.8-rsync-Z_INSERT_ONLY.patch
 # dropped (no longer applies): Patch11:	zlib-1.3.2-speedup-by-using-memcmp.patch
-%ifarch aarch64
-# general aarch64 optimizations
-Patch20:	0001-Porting-inflate-using-wider-loads-and-stores.patch
-Patch21:	0002-Port-Fix-InflateBack-corner-case.patch
-Patch22:	0001-Neon-Optimized-hash-chain-rebase.patch
-Patch23:	0002-Porting-optimized-longest_match.patch
-Patch24:	0003-arm64-specific-build-patch.patch
-%endif
+# The 2018 aarch64 patches replaced inflate.c with a forked copy and
+# hooked deflate.c. That fork does not contain the 1.4 inflate fixes, so
+# it is not applied. aarch64 builds the same C inflate as the other arches.
 
 BuildRequires:	make
 BuildRequires:	util-linux
 BuildRequires:	kernel-headers
+BuildRequires:	slibtool
 
 %if %{with minizip}
 %package -n %{libminizip}
@@ -147,10 +143,6 @@ cd ..
 #(peroyvind): be sure to remove -m64/-m32 flags as they're not overridable
 RPM_OPT_FLAGS="$(echo $RPM_OPT_FLAGS | sed -e 's/-m.. //g') -O3"
 
-%ifarch aarch64
-RPM_OPT_FLAGS+="$RPM_OPT_FLAGS -DARM_NEON"
-%endif
-
 %if %{with pgo}
 CFLAGS_PGO="$RPM_OPT_FLAGS -fprofile-instr-generate"
 CXXFLAGS_PGO="$RPM_OPT_FLAGS -fprofile-instr-generate"
@@ -199,16 +191,24 @@ cd -
 cd contrib/minizip
 make clean ||:
 autoreconf --install
+# %{ldflags} carries -pie for executables. On the shared-library link,
+# slibtool then produces no libminizip.so.
+mz_ldflags=$(printf '%s' "%{?ldflags}" | sed -E 's/(^| )-pie( |$)/ /g; s/(^| )-specs=[^ ]*/ /g')
 %if %{with pgo}
     CFLAGS="$RPM_OPT_FLAGS -fprofile-instr-use=$(realpath ../../%{name}.profile)" \
     CXXFLAGS="%{optflags} -fprofile-instr-use=$(realpath ../../%{name}.profile)" \
-    LDFLAGS="%{ldflags} -fprofile-instr-use=$(realpath ../../%{name}.profile)" \
+    LDFLAGS="$mz_ldflags -fprofile-instr-use=$(realpath ../../%{name}.profile)" \
     CC="%{__cc}" \
 %else
-    CFLAGS="$RPM_OPT_FLAGS" LDFLAGS="%{?ldflags}" \
+    CFLAGS="$RPM_OPT_FLAGS" LDFLAGS="$mz_ldflags" \
     CC="%{__cc}" \
 %endif
 LD_LIBRARY_PATH="$(realpath ../../objs)" LDFLAGS="${LDFLAGS} -L$(realpath ../../objs)" %configure --enable-static=no
+# slibtoolize's ltmain.sh is a stub, and configure still writes the GNU
+# libtool driver. sh ./libtool then exits 0 without compiling. The makefile
+# invokes libtool through the shell, so this has to be a script.
+printf '%s\n' '#!/bin/sh' 'exec /usr/bin/slibtool "$@"' > libtool
+chmod +x libtool
 %make_build
 cd -
 %endif
@@ -236,6 +236,8 @@ cd contrib/minizip
 cd -
 
 rm -fr %{buildroot}%{_libdir}/libminizip.la
+# slibtool still installs a static library when --enable-static=no.
+rm -f %{buildroot}%{_libdir}/libminizip.a
 # https://bugzilla.redhat.com/show_bug.cgi?id=1424609
 # https://github.com/madler/zlib/pull/229
 rm -fr %{buildroot}%{_includedir}/minizip/crypt.h
