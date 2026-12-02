@@ -44,7 +44,6 @@ Source1:	zlib.rpmlintrc
 BuildRequires:	make
 BuildRequires:	util-linux
 BuildRequires:	kernel-headers
-BuildRequires:	slibtool
 
 %if %{with minizip}
 %package -n %{libminizip}
@@ -188,28 +187,20 @@ cd objs
 cd -
 
 %if %{with minizip}
+# autoreconf is not in the ABF chroot, and configure still emits a GNU
+# libtool driver that does not build with slibtool. These four files are
+# the whole libminizip (version-info 1:0:0). crypt.c stays out, matching
+# the previous shared library.
 cd contrib/minizip
-make clean ||:
-autoreconf --install
-# %{ldflags} carries -pie for executables. On the shared-library link,
-# slibtool then produces no libminizip.so.
-mz_ldflags=$(printf '%s' "%{?ldflags}" | sed -E 's/(^| )-pie( |$)/ /g; s/(^| )-specs=[^ ]*/ /g')
-%if %{with pgo}
-    CFLAGS="$RPM_OPT_FLAGS -fprofile-instr-use=$(realpath ../../%{name}.profile)" \
-    CXXFLAGS="%{optflags} -fprofile-instr-use=$(realpath ../../%{name}.profile)" \
-    LDFLAGS="$mz_ldflags -fprofile-instr-use=$(realpath ../../%{name}.profile)" \
-    CC="%{__cc}" \
-%else
-    CFLAGS="$RPM_OPT_FLAGS" LDFLAGS="$mz_ldflags" \
-    CC="%{__cc}" \
-%endif
-LD_LIBRARY_PATH="$(realpath ../../objs)" LDFLAGS="${LDFLAGS} -L$(realpath ../../objs)" %configure --enable-static=no
-# slibtoolize's ltmain.sh is a stub, and configure still writes the GNU
-# libtool driver. sh ./libtool then exits 0 without compiling. The makefile
-# invokes libtool through the shell, so this has to be a script.
-printf '%s\n' '#!/bin/sh' 'exec /usr/bin/slibtool "$@"' > libtool
-chmod +x libtool
-%make_build
+mz_cflags=$(printf '%s' "$RPM_OPT_FLAGS" | sed -E 's/(^| )-fPIE( |$)/ /g; s/(^| )-pie( |$)/ /g; s/(^| )-specs=[^ ]*/ /g')
+mz_ldflags=$(printf '%s' '%{?ldflags}' | sed -E 's/(^| )-pie( |$)/ /g; s/(^| )-fPIE( |$)/ /g; s/(^| )-specs=[^ ]*/ /g')
+%{__cc} $mz_cflags -fPIC -shared \
+	-I../.. \
+	$mz_ldflags \
+	-Wl,-soname,libminizip.so.%{major} \
+	-o libminizip.so.%{major}.0.0 \
+	ioapi.c mztools.c unzip.c zip.c \
+	-L"$(realpath ../../objs)" -lz
 cd -
 %endif
 
@@ -231,16 +222,27 @@ mv %{buildroot}%{_libdir}/libz.so.%{major}* %{buildroot}/%{_lib}/
 ln -srf %{buildroot}/%{_lib}/libz.so.%{major}.* %{buildroot}%{_libdir}/libz.so
 
 %if %{with minizip}
-cd contrib/minizip
-%make_install
-cd -
+install -D -m 755 contrib/minizip/libminizip.so.%{major}.0.0 %{buildroot}%{_libdir}/libminizip.so.%{major}.0.0
+ln -sf libminizip.so.%{major}.0.0 %{buildroot}%{_libdir}/libminizip.so.%{major}
+ln -sf libminizip.so.%{major}.0.0 %{buildroot}%{_libdir}/libminizip.so
+install -d %{buildroot}%{_includedir}/minizip
+install -m 644 contrib/minizip/ints.h contrib/minizip/ioapi.h contrib/minizip/mztools.h contrib/minizip/unzip.h contrib/minizip/zip.h %{buildroot}%{_includedir}/minizip/
+install -d %{buildroot}%{_libdir}/pkgconfig
+cat > %{buildroot}%{_libdir}/pkgconfig/minizip.pc << 'EOF'
+prefix=%{_prefix}
+exec_prefix=%{_prefix}
+libdir=%{_libdir}
+includedir=%{_includedir}
 
-rm -fr %{buildroot}%{_libdir}/libminizip.la
-# slibtool still installs a static library when --enable-static=no.
-rm -f %{buildroot}%{_libdir}/libminizip.a
-# https://bugzilla.redhat.com/show_bug.cgi?id=1424609
-# https://github.com/madler/zlib/pull/229
-rm -fr %{buildroot}%{_includedir}/minizip/crypt.h
+Name: minizip
+Description: Minizip zip file manipulation library
+Requires:
+Version: %{version}
+License: Zlib
+Libs: -L${libdir} -lminizip
+Libs.private: -lz
+Cflags: -I${includedir}
+EOF
 %endif
 
 %files -n %{libname}
